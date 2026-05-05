@@ -8,6 +8,8 @@ from pathlib import Path
 from datetime import datetime, timedelta
 from jinja2 import TemplateNotFound
 from werkzeug.routing import BuildError
+from pptx.chart.data import CategoryChartData
+from pptx.enum.chart import XL_CHART_TYPE
 
 from flask import (
     Flask, render_template, request, redirect, url_for,
@@ -181,21 +183,38 @@ def extract_csv(file_bytes: bytes, filename: str):
 def extract_excel(file_bytes: bytes, filename: str):
     if pd is None:
         return [{"page": 1, "text": f"Excel saved: {filename} (pandas not installed)", "images": []}]
+    
     pages = []
     try:
-        xls = pd.read_excel(io.BytesIO(file_bytes), sheet_name=None, nrows=200)
+        ext = Path(filename).suffix.lower()
+
+        engine = "openpyxl"
+        if ext == ".xls":
+            engine = "xlrd"  # only if you REALLY need .xls
+
+        xls = pd.read_excel(
+            io.BytesIO(file_bytes),
+            sheet_name=None,
+            nrows=200,
+            engine=engine
+        )
+
         for i, (sheet_name, df) in enumerate(xls.items()):
             txt = f"Sheet: {sheet_name}\n"
             try:
                 txt += df.to_string(index=False)
             except Exception:
                 txt += str(df.head(50))
+
             pages.append({"page": i+1, "text": txt, "images": []})
+
         if not pages:
             pages = [{"page": 1, "text": f"Excel file {filename} had no sheets", "images": []}]
+
     except Exception as e:
         logger.exception("Excel extraction failed: %s", e)
         pages = [{"page": 1, "text": f"Could not parse Excel file {filename}: {e}", "images": []}]
+
     return pages
 
 def extract_docx(file_bytes: bytes, filename: str):
@@ -239,7 +258,25 @@ def extract_generic_file(file_bytes: bytes, filename: str, dest_dir: Path):
     except Exception as e:
         logger.exception("Failed to save file %s: %s", filename, e)
         return [{"page": 1, "text": f"Failed to save file {filename}: {e}", "images": []}]
+    
+def add_bar_chart_slide(prs, title, labels, values):
+    slide = prs.slides.add_slide(prs.slide_layouts[5])
 
+    if slide.shapes.title:
+        slide.shapes.title.text = title
+
+    chart_data = CategoryChartData()
+    chart_data.categories = labels
+    chart_data.add_series("Data", values)
+
+    x, y, cx, cy = Inches(1), Inches(1.5), Inches(8), Inches(4.5)
+
+    slide.shapes.add_chart(
+        XL_CHART_TYPE.COLUMN_CLUSTERED,
+        x, y, cx, cy,
+        chart_data
+    )
+    
 def extract_by_extension(filename: str, file_bytes: bytes, dest_dir: Path):
     ext = Path(filename).suffix.lower().lstrip(".")
     if ext == "pdf":
@@ -289,12 +326,23 @@ def session_image_url(sid: str, image_path: str):
 def apply_instructions(pages_data, instructions):
     selected = []
     for p in pages_data:
+        try:
+            page_num = int(p["page"])
+        except (ValueError, TypeError):
+            page_num = p["page"]
+
+        # ✅ Only filter if include_pages is non-empty
         if instructions.get("include_pages"):
-            if p["page"] not in instructions["include_pages"]:
+            include = [int(x) for x in instructions["include_pages"]]
+            if page_num not in include:
                 continue
+
+        # ✅ Only filter if exclude_pages is non-empty
         if instructions.get("exclude_pages"):
-            if p["page"] in instructions["exclude_pages"]:
+            exclude = [int(x) for x in instructions["exclude_pages"]]
+            if page_num in exclude:
                 continue
+
         selected.append(p)
     return selected
 
@@ -633,16 +681,28 @@ def chat():
         page_num = p.get("page")
         preview = {
             "page": page_num,
-            "text_excerpt": (p.get("text","")[:300] + "...") if len(p.get("text","")) > 300 else p.get("text",""),
+            "text_excerpt": p.get("text", ""),      # ✅ full text, no truncation
             "image_url": None,
+            "image_urls": [],                        # ✅ all image URLs
             "images_count": len(p.get("images", [])),
-            "selected": page_num in selected_pages
         }
-        if p.get("images"):
-            img_path = p["images"][0].get("path")
+        # ✅ collect ALL image URLs
+        for img in p.get("images", []):
+            img_path = img.get("path")
             if img_path:
-                preview["image_url"] = session_image_url(sid, img_path)
+                url = session_image_url(sid, img_path)
+                if url:
+                    preview["image_urls"].append(url)
+
+        # backward compat — first image
+        if preview["image_urls"]:
+            preview["image_url"] = preview["image_urls"][0]
+
         preview_pages.append(preview)
+
+# keep image_url for backward compat with existing template
+        if preview["image_urls"]:
+            preview["image_url"] = preview["image_urls"][0]
 
     chat_history = meta.get("chat_history", [])
     project_title = meta.get("project_title", "")
@@ -669,18 +729,26 @@ def parse_instructions():
     prompt = f"""
 User request:
 {user_input}
+
 Available pages:
 {[p['page'] for p in pages_data]}
+
 Convert into JSON:
 {{
 "include_pages": [],
 "exclude_pages": [],
-"extract_images_from_pages": []
+"extract_images_from_pages": [],
+"slides_per_page": 1,
+"add_charts": false
 }}
+
 Rules:
+- "add charts", "visualize data", "pie chart", "bar chart" → add_charts = true
 - pages 2-5 -> [2,3,4,5]
 - "ignore page 1" -> exclude_pages [1]
 - "include images from page 3" -> extract_images_from_pages [3]
+- "more slides" or "detailed slides" -> slides_per_page = 3 to 5
+- default slides_per_page = 1
 - Output ONLY JSON
 """
     text, err = call_gemini_json(prompt)
@@ -833,151 +901,156 @@ def generate_ppt():
     sdir = session_dir_for(sid)
     pages_file = sdir / "pages.json"
     meta_file = sdir / "meta.json"
+
     if not pages_file.exists() or not meta_file.exists():
         flash("Missing data")
         return redirect(url_for("upload_page"))
 
     with open(pages_file, "r", encoding="utf-8") as f:
         pages_data = json.load(f)
+
     with open(meta_file, "r", encoding="utf-8") as f:
         meta = json.load(f)
 
-    selected_pages = meta.get("selected_pages", []) or []
-    if not selected_pages:
-        flash("No slides selected. Please select at least one slide to generate a PPT.")
+    instructions = meta.get("instructions", {})
+
+    if not instructions:
+        flash("No instructions provided. Please give instructions in chat.")
         return redirect(url_for("chat"))
 
-    pages_by_num = {p["page"]: p for p in pages_data}
-    pages_to_use = [pages_by_num[pn] for pn in selected_pages if pn in pages_by_num]
+    slides_per_page = instructions.get("slides_per_page", 1)
+    add_charts = instructions.get("add_charts", False)
+
+    # ✅ Pages driven purely by instructions, not UI-selected toggles
+    pages_to_use = apply_instructions(pages_data, instructions)
+
+    # If no include/exclude specified, use all pages
     if not pages_to_use:
-        flash("Selected pages are not available.")
+        pages_to_use = pages_data
+
+    if not pages_to_use:
+        flash("No pages available to generate slides from.")
         return redirect(url_for("chat"))
 
-    combined_text = "\n".join([p.get("text","") for p in pages_to_use])
+    # Boost slides for large content
+    if any(len(p.get("text", "")) > 1500 for p in pages_to_use):
+        slides_per_page = max(slides_per_page, 3)
 
     prs = Presentation()
+
+    # Title slide
     project_title = meta.get("project_title", "").strip()
     title_text = project_title or "Presentation"
-    slide_layout = prs.slide_layouts[0] if len(prs.slide_layouts) > 0 else prs.slide_layouts[0]
-    title_slide = prs.slides.add_slide(slide_layout)
-    try:
-        if title_slide.shapes.title:
-            title_slide.shapes.title.text = title_text
-    except Exception:
-        try:
-            for ph in title_slide.placeholders:
-                if ph.placeholder_format.type == PP_PLACEHOLDER.TITLE:
-                    ph.text = title_text
-                    break
-        except Exception:
-            txBox = title_slide.shapes.add_textbox(Inches(1), Inches(0.25), prs.slide_width - Inches(2), Inches(1.2))
-            txBox.text_frame.text = title_text
+
+    title_slide = prs.slides.add_slide(prs.slide_layouts[0])
+    if title_slide.shapes.title:
+        title_slide.shapes.title.text = title_text
 
     meaningful = 0
+
     for page in pages_to_use:
         page_num = page.get("page")
-        slide_json, err = generate_slide_json_for_page(page, page_index=page_num, project_title=project_title)
-        if err or not slide_json:
-            logger.warning("Model failed for page %s: %s — using fallback excerpt", page_num, err)
-            slide_layout_idx = 1 if len(prs.slide_layouts) > 1 else 0
-            slide_obj = prs.slides.add_slide(prs.slide_layouts[slide_layout_idx])
-            try:
-                slide_obj.shapes.title.text = f"Page {page_num}"
-            except Exception:
-                pass
-            excerpt = (page.get("text","")[:600] + "...") if len(page.get("text","")) > 600 else page.get("text","")
-            try:
-                tf = slide_obj.placeholders[1].text_frame
-                tf.clear()
-                tf.text = excerpt
-            except Exception:
-                tx = slide_obj.shapes.add_textbox(Inches(1), Inches(1.5), prs.slide_width - Inches(2), Inches(3.5))
-                tx.text_frame.text = excerpt
-            meaningful += 1
-            continue
+        text = (page.get("text", "") or "").strip()
 
-        title_val = slide_json.get("title", "") or f"Page {page_num}"
-        bullets = slide_json.get("bullets", []) or []
-        use_image_flag = bool(slide_json.get("use_image", False)) and bool(page.get("images"))
+        # -------- CHUNKING --------
+        if not text:
+            chunks = [""]
+        else:
+            total_len = len(text)
+            chunk_size = max(300, total_len // slides_per_page)
 
-        if not (title_val.strip() or bullets or use_image_flag):
-            logger.info("Skipping empty model slide for page %s", page_num)
-            continue
+            chunks = []
+            start = 0
 
-        meaningful += 1
+            for i in range(slides_per_page):
+                end = start + chunk_size
+                if i == slides_per_page - 1:
+                    end = total_len
 
-        if use_image_flag and page.get("images"):
-            img_path = page["images"][0].get("path")
-            if img_path and Path(img_path).exists():
-                ok = add_image_slide(prs, title_val, img_path, bullets)
-                if not ok:
-                    # fallback to text slide
-                    slide_obj = prs.slides.add_slide(prs.slide_layouts[1] if len(prs.slide_layouts) > 1 else prs.slide_layouts[0])
-                    try:
-                        slide_obj.shapes.title.text = title_val
-                    except Exception:
-                        pass
-                    try:
-                        tf = slide_obj.placeholders[1].text_frame
-                        tf.clear()
-                        for b in bullets:
-                            if isinstance(b, str) and b.strip():
-                                p = tf.add_paragraph()
-                                p.text = b
-                                p.font.size = Pt(18)
-                    except Exception:
-                        tx = slide_obj.shapes.add_textbox(Inches(1), Inches(1.5), prs.slide_width - Inches(2), Inches(3.5))
-                        tx.text_frame.text = "\n".join(bullets) or (page.get("text","")[:800])
+                chunk = text[start:end].strip()
+                if chunk:
+                    chunks.append(chunk)
+
+                start = end
+
+            if not chunks:
+                chunks = [text]
+
+        chunks = chunks[:slides_per_page]
+
+        # -------- SLIDE LOOP --------
+        for idx, chunk in enumerate(chunks):
+            temp_page = {
+                "page": f"{page_num}-{idx+1}",
+                "text": chunk,
+                "images": page.get("images", [])
+            }
+
+            slide_json, err = generate_slide_json_for_page(
+                temp_page,
+                page_index=f"{page_num}-{idx+1}",
+                project_title=project_title
+            )
+
+            if err or not slide_json:
+                print("Model failed:", err)
+                continue
+
+            title_val = slide_json.get("title", "") or f"Page {page_num}"
+            bullets = slide_json.get("bullets", []) or []
+            use_image = bool(slide_json.get("use_image", False)) and page.get("images")
+
+            # -------- IMAGE SLIDE --------
+            if use_image:
+                img_path = page["images"][0].get("path")
+                if img_path and Path(img_path).exists():
+                    add_image_slide(prs, title_val, img_path, bullets)
+                else:
+                    slide = prs.slides.add_slide(prs.slide_layouts[1])
+                    slide.shapes.title.text = title_val
             else:
-                slide_obj = prs.slides.add_slide(prs.slide_layouts[1] if len(prs.slide_layouts) > 1 else prs.slide_layouts[0])
+                # -------- TEXT SLIDE --------
+                slide = prs.slides.add_slide(prs.slide_layouts[1])
+                slide.shapes.title.text = title_val
+
                 try:
-                    slide_obj.shapes.title.text = title_val
-                except Exception:
-                    pass
-                try:
-                    tf = slide_obj.placeholders[1].text_frame
+                    tf = slide.placeholders[1].text_frame
                     tf.clear()
                     for b in bullets:
-                        if isinstance(b, str) and b.strip():
+                        if b.strip():
                             p = tf.add_paragraph()
                             p.text = b
                             p.font.size = Pt(18)
                 except Exception:
-                    tx = slide_obj.shapes.add_textbox(Inches(1), Inches(1.5), prs.slide_width - Inches(2), Inches(3.5))
-                    tx.text_frame.text = "\n".join(bullets) or (page.get("text","")[:800])
-        else:
-            slide_obj = prs.slides.add_slide(prs.slide_layouts[1] if len(prs.slide_layouts) > 1 else prs.slide_layouts[0])
-            try:
-                slide_obj.shapes.title.text = title_val
-            except Exception:
-                pass
-            try:
-                tf = slide_obj.placeholders[1].text_frame
-                tf.clear()
-                for b in bullets:
-                    if isinstance(b, str) and b.strip():
-                        p = tf.add_paragraph()
-                        p.text = b
-                        p.font.size = Pt(18)
-            except Exception:
-                tx = slide_obj.shapes.add_textbox(Inches(1), Inches(1.5), prs.slide_width - Inches(2), Inches(3.5))
-                tx.text_frame.text = "\n".join(bullets) or (page.get("text","")[:800])
+                    pass
 
+            # -------- ADD CHARTS --------
+            if add_charts and bullets:
+                try:
+                    labels = [f"Point {i+1}" for i in range(len(bullets))]
+                    values = [len(b) for b in bullets]
+
+                    add_bar_chart_slide(
+                        prs,
+                        f"{title_val} - Analysis",
+                        labels,
+                        values
+                    )
+
+                except Exception as e:
+                    print("Chart error:", e)
+
+            meaningful += 1
+
+    # fallback
     if meaningful == 0:
-        slide_obj = prs.slides.add_slide(prs.slide_layouts[1] if len(prs.slide_layouts) > 1 else prs.slide_layouts[0])
-        try:
-            slide_obj.shapes.title.text = "Summary"
-        except Exception:
-            pass
-        summary_text = (combined_text[:2000] + "...") if len(combined_text) > 2000 else combined_text
-        try:
-            tf = slide_obj.placeholders[1].text_frame
-            tf.clear()
-            tf.text = summary_text
-        except Exception:
-            tx = slide_obj.shapes.add_textbox(Inches(1), Inches(1.5), prs.slide_width - Inches(2), Inches(4))
-            tx.text_frame.text = summary_text
+        slide = prs.slides.add_slide(prs.slide_layouts[1])
+        slide.shapes.title.text = "Summary"
+        combined = "\n".join([p.get("text", "") for p in pages_to_use])
+        tf = slide.placeholders[1].text_frame
+        tf.text = combined[:2000]
 
+    # save ppt
     out_buffer = io.BytesIO()
     prs.save(out_buffer)
     out_buffer.seek(0)
@@ -990,7 +1063,7 @@ def generate_ppt():
     with open(meta_file, "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False)
 
-    flash("PPT generated")
+    flash("PPT generated successfully")
     return redirect(url_for("download_ppt"))
 
 @app.route("/download_ppt", methods=["GET"])

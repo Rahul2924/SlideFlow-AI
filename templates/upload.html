@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card">
+  <div class="card-header">
+    <h1 class="card-title">Upload Document</h1>
+    <p class="muted">Upload a Document to extract text and images for PPT generation.</p>
+  </div>
+
+  <div class="card-body grid-two">
+    <div class="panel">
+      <form action="{{ url_for('upload') }}" method="post" enctype="multipart/form-data" class="form-vertical">
+        <label class="form-label">Select Document </label>
+        <div class="file-row">
+          <input class="file-input" type="file" name="file" accept=".pdf" required>
+          <button class="btn primary" type="submit">Upload</button>
+        </div>
+        <p class="hint">Max size: 200MB.</p>
+      </form>
+    </div>
+
+    <div class="panel">
+      <h3 class="panel-title">How it works</h3>
+      <ul class="bullets">
+        <li>We extract text and images from each page.</li>
+        <li>Use the Chat page to instruct which pages to include or exclude.</li>
+      </ul>
+
+      {% if session_pages %}
+      <div class="panel-note">
+        <strong>PDF ready.</strong>
+        <p><a class="btn small" href="{{ url_for('chat') }}">Open Chat & Instructions</a></p>
+      </div>
+      {% endif %}
+    </div>
+  </div>
+</section>
+{% endblock %}

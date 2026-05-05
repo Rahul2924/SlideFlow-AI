@@ -1,0 +1,110 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="card">
+  <div class="card-header">
+    <h1 class="card-title">Chat with Your Document</h1>
+  </div>
+
+  <div class="card-body">
+    <div class="layout-two-col">
+      <!-- Left column: chat + project title -->
+      <div class="left-col">
+        <form id="instruction-form" action="{{ url_for('parse_instructions') }}" method="post" class="form-vertical">
+          <label class="form-label">Project Title (optional)</label>
+          <input class="input-text" type="text" name="project_title" value="{{ project_title|default('') }}" placeholder="Enter project/title for PPT first slide (overrides model title)">
+          <label class="form-label">Instruction</label>
+          <textarea name="user_input" rows="3" placeholder='Example: "Use pages 2-5 and include images from page 3"' class="input-text"></textarea>
+          <div class="form-actions">
+            <button class="btn primary" type="submit">Apply Instruction</button>
+            <a class="btn ghost" href="{{ url_for('upload_page') }}">Upload different document</a>
+          </div>
+        </form>
+
+        <div class="panel mt-16">
+          <h4 class="panel-title">Chat History</h4>
+          <div class="chat-list">
+            {% for m in chat_history %}
+              <div class="chat-item {{ 'user' if m.role == 'user' else 'assistant' }}">
+                <div class="chat-role">{{ m.role }}</div>
+                <div class="chat-content">{{ m.content }}</div>
+              </div>
+            {% else %}
+              <div class="muted">No conversation yet.</div>
+            {% endfor %}
+          </div>
+        </div>
+      </div>
+
+      <!-- Right column: previews -->
+      <div class="right-col">
+        <div class="panel">
+          <h4 class="panel-title">
+            Filtered Pages
+            {% if filtered_pages %}
+              <span class="meta"> — {{ filtered_pages|length }} page{{ 's' if filtered_pages|length != 1 else '' }}</span>
+            {% endif %}
+          </h4>
+
+          {% if filtered_pages %}
+            <div class="preview-grid">
+              {% for p in filtered_pages %}
+                <div class="preview-card">
+                  <div class="preview-header">
+                    <strong>Page {{ p.page }}</strong>
+                    <span class="meta">• {{ p.images_count }} image{{ 's' if p.images_count != 1 else '' }}</span>
+                  </div>
+
+                  <!-- All images -->
+                  {% if p.image_urls %}
+                    <div class="image-list">
+                      {% for url in p.image_urls %}
+                        <a class="thumb-link" href="{{ url }}" target="_blank" rel="noopener">
+                          <img class="page-thumb" src="{{ url }}" alt="Page {{ p.page }} image {{ loop.index }}">
+                        </a>
+                      {% endfor %}
+                    </div>
+                  {% endif %}
+
+                  <!-- Full text, scrollable -->
+                  {% if p.text_excerpt %}
+                    <div class="text-preview scrollable">
+                      <pre>{{ p.text_excerpt }}</pre>
+                    </div>
+                  {% endif %}
+
+                </div>
+              {% endfor %}
+            </div>
+
+            <form id="generate-form" action="{{ url_for('generate_ppt') }}" method="post" style="margin-top:16px">
+              <button class="btn success" onclick="return confirmAction('Generate PPT from filtered pages? This may take a moment.','generate-form')">Generate PPT</button>
+              <a class="btn secondary" href="{{ url_for('download_ppt') }}">Download Latest</a>
+            </form>
+          {% else %}
+            <div class="muted">No pages available. Use the instruction form to filter pages.</div>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<style>
+.layout-two-col{ display:grid; grid-template-columns: 1fr 420px; gap:18px; align-items:start; }
+@media (max-width:980px){ .layout-two-col{ grid-template-columns:1fr; } }
+.left-col{ display:flex; flex-direction:column; gap:12px; }
+.right-col{ display:flex; flex-direction:column; gap:12px; }
+
+/* Preview card */
+.preview-card{ border:1px solid #e2e8f0; border-radius:8px; padding:10px; margin-bottom:10px; background:#fff; }
+.preview-header{ display:flex; align-items:center; gap:6px; margin-bottom:8px; }
+
+/* Images */
+.image-list{ display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px; }
+.page-thumb{ max-width:100%; max-height:160px; border-radius:4px; border:1px solid #e2e8f0; object-fit:contain; }
+
+/* Full text scrollable */
+.text-preview.scrollable{ max-height:200px; overflow-y:auto; background:#f8fafc; border:1px solid #e2e8f0; border-radius:4px; padding:8px; }
+.text-preview.scrollable pre{ white-space:pre-wrap; word-break:break-word; font-size:0.8rem; margin:0; color:#374151; }
+</style>
+{% endblock %}
