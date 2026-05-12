@@ -13,7 +13,31 @@
           <label class="form-label">Project Title (optional)</label>
           <input class="input-text" type="text" name="project_title" value="{{ project_title|default('') }}" placeholder="Enter project/title for PPT first slide (overrides model title)">
           <label class="form-label">Instruction</label>
-          <textarea name="user_input" rows="3" placeholder='Example: "Use pages 2-5 and include images from page 3"' class="input-text"></textarea>
+
+          {% if file_type in ("xls", "xlsx", "xlsm", "ods") %}
+            <textarea name="user_input" rows="3" class="input-text"
+              placeholder='Excel examples: "Only show Revenue and Profit columns" | "Use bar charts" | "Only sheet Sales, top 10 rows" | "No summary"'></textarea>
+            <div class="instruction-hints">
+              <span class="hint-label">Quick hints:</span>
+              <span class="hint-chip">Only sheet [name]</span>
+              <span class="hint-chip">Use bar / pie / line charts</span>
+              <span class="hint-chip">Only show [column] column</span>
+              <span class="hint-chip">Top 10 rows</span>
+              <span class="hint-chip">No summary</span>
+            </div>
+          {% else %}
+            <textarea name="user_input" rows="3" class="input-text"
+              placeholder='Examples: "Use pages 2-5" | "Include images from page 3" | "More detailed slides" | "Add charts"'></textarea>
+            <div class="instruction-hints">
+              <span class="hint-label">Quick hints:</span>
+              <span class="hint-chip">Use pages 2-5</span>
+              <span class="hint-chip">Include images</span>
+              <span class="hint-chip">More detailed slides</span>
+              <span class="hint-chip">Add charts</span>
+              <span class="hint-chip">Ignore page 1</span>
+            </div>
+          {% endif %}
+
           <div class="form-actions">
             <button class="btn primary" type="submit">Apply Instruction</button>
             <a class="btn ghost" href="{{ url_for('upload_page') }}">Upload different document</a>
@@ -38,51 +62,94 @@
       <!-- Right column: previews -->
       <div class="right-col">
         <div class="panel">
-          <h4 class="panel-title">
-            Filtered Pages
-            {% if filtered_pages %}
-              <span class="meta"> — {{ filtered_pages|length }} page{{ 's' if filtered_pages|length != 1 else '' }}</span>
-            {% endif %}
-          </h4>
 
-          {% if filtered_pages %}
-            <div class="preview-grid">
-              {% for p in filtered_pages %}
-                <div class="preview-card">
-                  <div class="preview-header">
-                    <strong>Page {{ p.page }}</strong>
-                    <span class="meta">• {{ p.images_count }} image{{ 's' if p.images_count != 1 else '' }}</span>
-                  </div>
+          {% if file_type in ("xls", "xlsx", "xlsm", "ods") %}
+            <!-- ✅ EXCEL PREVIEW PANEL -->
+            <h4 class="panel-title">
+              Excel Preview
+              {% if filtered_pages %}
+                <span class="meta"> — {{ filtered_pages|length }} sheet{{ 's' if filtered_pages|length != 1 else '' }}</span>
+              {% endif %}
+            </h4>
 
-                  <!-- All images -->
-                  {% if p.image_urls %}
-                    <div class="image-list">
-                      {% for url in p.image_urls %}
-                        <a class="thumb-link" href="{{ url }}" target="_blank" rel="noopener">
-                          <img class="page-thumb" src="{{ url }}" alt="Page {{ p.page }} image {{ loop.index }}">
-                        </a>
-                      {% endfor %}
-                    </div>
-                  {% endif %}
-
-                  <!-- Full text, scrollable -->
-                  {% if p.text_excerpt %}
-                    <div class="text-preview scrollable">
-                      <pre>{{ p.text_excerpt }}</pre>
-                    </div>
-                  {% endif %}
-
-                </div>
-              {% endfor %}
+            <div class="excel-info-box">
+              <span class="excel-badge">📊 Excel File</span>
+              <p class="excel-desc">Charts and summary slides will be auto-generated for each numeric column. Use instructions on the left to customise sheets, columns, chart types, or row limits.</p>
             </div>
 
-            <form id="generate-form" action="{{ url_for('generate_ppt') }}" method="post" style="margin-top:16px">
-              <button class="btn success" onclick="return confirmAction('Generate PPT from filtered pages? This may take a moment.','generate-form')">Generate PPT</button>
-              <a class="btn secondary" href="{{ url_for('download_ppt') }}">Download Latest</a>
-            </form>
+            {% if filtered_pages %}
+              <div class="preview-grid">
+                {% for p in filtered_pages %}
+                  <div class="preview-card excel-card">
+                    <div class="preview-header">
+                      <strong>Sheet / Page {{ p.page }}</strong>
+                      <span class="meta">• {{ p.images_count }} image{{ 's' if p.images_count != 1 else '' }}</span>
+                    </div>
+                    {% if p.text_excerpt %}
+                      <div class="text-preview scrollable">
+                        <pre>{{ p.text_excerpt }}</pre>
+                      </div>
+                    {% endif %}
+                  </div>
+                {% endfor %}
+              </div>
+            {% else %}
+              <div class="muted">Upload an Excel file to see sheet previews here.</div>
+            {% endif %}
+
           {% else %}
-            <div class="muted">No pages available. Use the instruction form to filter pages.</div>
+            <!-- ✅ PDF / DOCX / OTHER PREVIEW PANEL -->
+            <h4 class="panel-title">
+              Filtered Pages
+              {% if filtered_pages %}
+                <span class="meta"> — {{ filtered_pages|length }} page{{ 's' if filtered_pages|length != 1 else '' }}</span>
+              {% endif %}
+            </h4>
+
+            {% if filtered_pages %}
+              <div class="preview-grid">
+                {% for p in filtered_pages %}
+                  <div class="preview-card">
+                    <div class="preview-header">
+                      <strong>Page {{ p.page }}</strong>
+                      <span class="meta">• {{ p.images_count }} image{{ 's' if p.images_count != 1 else '' }}</span>
+                    </div>
+
+                    {% if p.image_urls %}
+                      <div class="image-list">
+                        {% for url in p.image_urls %}
+                          <a class="thumb-link" href="{{ url }}" target="_blank" rel="noopener">
+                            <img class="page-thumb" src="{{ url }}" alt="Page {{ p.page }} image {{ loop.index }}">
+                          </a>
+                        {% endfor %}
+                      </div>
+                    {% endif %}
+
+                    {% if p.text_excerpt %}
+                      <div class="text-preview scrollable">
+                        <pre>{{ p.text_excerpt }}</pre>
+                      </div>
+                    {% endif %}
+                  </div>
+                {% endfor %}
+              </div>
+            {% else %}
+              <div class="muted">No pages available. Use the instruction form to filter pages.</div>
+            {% endif %}
           {% endif %}
+
+          <!-- ✅ GENERATE BUTTON — shown for both Excel and others -->
+          <form id="generate-form" action="{{ url_for('generate_ppt') }}" method="post" style="margin-top:16px">
+            <button class="btn success" onclick="return confirmAction('Generate PPT? This may take a moment.','generate-form')">
+              {% if file_type in ("xls", "xlsx", "xlsm", "ods") %}
+                📊 Generate Excel PPT
+              {% else %}
+                Generate PPT
+              {% endif %}
+            </button>
+            <a class="btn secondary" href="{{ url_for('download_ppt') }}">Download Latest</a>
+          </form>
+
         </div>
       </div>
     </div>
@@ -106,5 +173,30 @@
 /* Full text scrollable */
 .text-preview.scrollable{ max-height:200px; overflow-y:auto; background:#f8fafc; border:1px solid #e2e8f0; border-radius:4px; padding:8px; }
 .text-preview.scrollable pre{ white-space:pre-wrap; word-break:break-word; font-size:0.8rem; margin:0; color:#374151; }
+
+/* Instruction hints */
+.instruction-hints{ display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; align-items:center; }
+.hint-label{ font-size:0.75rem; color:#6b7280; font-weight:500; }
+.hint-chip{ font-size:0.72rem; background:#f1f5f9; border:1px solid #e2e8f0; border-radius:12px; padding:2px 10px; color:#374151; cursor:pointer; transition:background 0.15s; }
+.hint-chip:hover{ background:#e0e7ff; border-color:#818cf8; color:#3730a3; }
+
+/* Excel specific */
+.excel-info-box{ background:#f0fdf4; border:1px solid #bbf7d0; border-radius:8px; padding:10px 14px; margin-bottom:12px; }
+.excel-badge{ display:inline-block; background:#dcfce7; color:#166534; font-size:0.78rem; font-weight:600; border-radius:8px; padding:2px 10px; margin-bottom:6px; }
+.excel-desc{ font-size:0.82rem; color:#374151; margin:0; line-height:1.5; }
+.excel-card{ border-left:3px solid #22c55e; }
 </style>
+
+<script>
+// Hint chips click to fill textarea
+document.querySelectorAll('.hint-chip').forEach(chip => {
+  chip.addEventListener('click', () => {
+    const ta = document.querySelector('textarea[name="user_input"]');
+    if (ta) {
+      ta.value = chip.textContent.trim();
+      ta.focus();
+    }
+  });
+});
+</script>
 {% endblock %}
